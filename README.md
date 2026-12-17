@@ -1,6 +1,6 @@
 # AI Incident Triage Assistant
 
-**Live Interactive Demo:** [Open Streamlit App](https://incident-triage-ai-assistant.streamlit.io) *(Supports Live Gemini API Mode by default + offline Demo Mode toggle)*
+**Live Interactive Demo:** [Open Streamlit App](https://incident-triage-ai-assistant.streamlit.app) *(Supports Live Gemini API Mode by default + offline Demo Mode toggle)*
 
 A focused, evidence-grounded vertical slice for on-call incident triage—combining structured LLM reasoning with deterministic Python safety guardrails, explicit human-in-the-loop approval gates, and full JSON audit traces.
 
