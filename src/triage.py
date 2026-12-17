@@ -197,6 +197,28 @@ def _demo_triage(incident_text: str) -> TriageResult:
             approval_reason="Auto-resolving alerts requires human confirmation.",
         )
 
+    if any(k in text for k in ["ui", "alignment", "minor", "cosmetic", "typo"]):
+        return TriageResult(
+            incident_type="routine_issue",
+            urgency="LOW",
+            confidence="HIGH",
+            cited_evidence=[
+                "RB-04: Noisy & Duplicate Alerts",
+                "auth-service: HEALTHY",
+                "payment-worker: HEALTHY",
+            ],
+            uncertainty_and_missing_info=[
+                "Minor non-urgent details can be clarified during business hours."
+            ],
+            action_plan=[
+                "Log routine ticket for next business-hours triage.",
+                "Monitor service health dashboards.",
+            ],
+            proposed_high_impact_action=None,
+            requires_human_approval=False,
+            approval_reason="",
+        )
+
     if len(incident_text.strip()) < 25 or any(
         k in text for k in ["something is broken", "help", "weird", "unclear", "slow maybe"]
     ):

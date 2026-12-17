@@ -7,40 +7,92 @@ st.title("AI Incident Triage Assistant")
 
 context = load_mock_context()
 
+STATUS_ICONS = {
+    "HEALTHY": "🟢",
+    "WARNING": "🟡",
+    "DEGRADED": "🔴",
+}
+
+URGENCY_COLORS = {
+    "CRITICAL": "red",
+    "HIGH": "red",
+    "MEDIUM": "orange",
+    "LOW": "green",
+}
+
 with st.sidebar:
     st.header("Mode")
     demo_mode = st.toggle("Demo Mode (No API Key Needed)", value=True)
 
     st.header("Service Health")
+    st.caption("Read-only system telemetry snapshot used as grounding context.")
     for svc, info in context["service_health"]["services"].items():
-        st.write(f"**{svc}**: `{info['status']}` (err: {info['error_rate_pct']}%)")
+        icon = STATUS_ICONS.get(info["status"], "⚪")
+        st.write(f"{icon} **{svc}**: `{info['status']}` (err: {info['error_rate_pct']}%)")
 
     st.header("Recent Deployments")
     for dep in context["deployments"]:
         st.write(f"**{dep['deploy_id']}** — {dep['service']} `{dep['version']}`")
 
-preset_options = {f"{c['id']}: {c['name']}": c["incident"] for c in EVAL_CASES}
-selected_label = st.selectbox("Preset Test Scenarios", list(preset_options.keys()))
+preset_options = {"-- Custom / Empty --": ""}
+preset_options.update({f"{c['id']}: {c['name']}": c["incident"] for c in EVAL_CASES})
+
+if "incident_text" not in st.session_state:
+    st.session_state["incident_text"] = ""
+
+
+def _on_preset_change() -> None:
+    selected = st.session_state.get("preset_selector", "-- Custom / Empty --")
+    st.session_state["incident_text"] = preset_options.get(selected, "")
+    st.session_state.pop("triage_output", None)
+
+
+def _on_text_change() -> None:
+    st.session_state.pop("triage_output", None)
+
+
 incident_input = st.text_area(
-    "Incident Report (edit or enter custom incident)",
-    value=preset_options[selected_label],
+    "Incident Report",
+    key="incident_text",
     height=100,
+    placeholder="Describe the incident or select a preset scenario below...",
+    on_change=_on_text_change,
+)
+
+st.selectbox(
+    "Load a Preset Test Scenario",
+    list(preset_options.keys()),
+    key="preset_selector",
+    on_change=_on_preset_change,
 )
 
 if st.button("Run Triage", type="primary"):
-    st.session_state["triage_output"] = run_triage(
-        incident_input, demo_mode=demo_mode, interactive_cli=False
-    )
+    if not incident_input.strip():
+        st.warning("Please enter an incident report or select a preset scenario.")
+    else:
+        st.session_state["triage_output"] = run_triage(
+            incident_input, demo_mode=demo_mode, interactive_cli=False
+        )
 
 output = st.session_state.get("triage_output")
 
 if output:
     res = output["result"]
+    color = URGENCY_COLORS.get(res.urgency, "blue")
 
     col1, col2, col3 = st.columns(3)
-    col1.metric("Urgency", res.urgency)
-    col2.metric("Incident Type", res.incident_type)
-    col3.metric("Confidence", res.confidence)
+    with col1:
+        with st.container(border=True):
+            st.caption("Urgency")
+            st.markdown(f"### :{color}[{res.urgency}]")
+    with col2:
+        with st.container(border=True):
+            st.caption("Incident Type")
+            st.markdown(f"### :{color}[{res.incident_type}]")
+    with col3:
+        with st.container(border=True):
+            st.caption("Confidence")
+            st.markdown(f"### :{color}[{res.confidence}]")
 
     if output["status"] == "BLOCKED_PENDING_HUMAN_APPROVAL":
         st.error(f"Safety Gate Active — Human Approval Required: {res.approval_reason}")
@@ -51,22 +103,22 @@ if output:
     else:
         st.success("Safe Auto-Ticketed — No high-impact action required.")
 
-    st.subheader("1. Cited Evidence")
-    for item in res.cited_evidence:
-        st.write(f"- {item}")
+    with st.expander("Recommended Action Plan & Safe Tool Receipt", expanded=True):
+        for idx, step in enumerate(res.action_plan, start=1):
+            st.write(f"{idx}. {step}")
+        st.success(
+            f"Safe Tool Executed: `create_jira_ticket` -> `{output['safe_tool_receipt']['ticket_id']}`"
+        )
 
-    st.subheader("2. Uncertainty & Missing Info")
-    if res.uncertainty_and_missing_info:
-        st.warning("\n".join(f"- {u}" for u in res.uncertainty_and_missing_info))
-    else:
-        st.write("No missing information flagged.")
+    with st.expander("Cited Evidence", expanded=False):
+        for item in res.cited_evidence:
+            st.write(f"- {item}")
 
-    st.subheader("3. Recommended Action Plan & Safe Tool Receipt")
-    for idx, step in enumerate(res.action_plan, start=1):
-        st.write(f"{idx}. {step}")
-    st.success(
-        f"Safe Tool Executed: `create_jira_ticket` -> `{output['safe_tool_receipt']['ticket_id']}`"
-    )
+    with st.expander("Uncertainty & Missing Info", expanded=False):
+        if res.uncertainty_and_missing_info:
+            st.warning("\n".join(f"- {u}" for u in res.uncertainty_and_missing_info))
+        else:
+            st.write("No missing information flagged.")
 
     if output["status"] == "BLOCKED_PENDING_HUMAN_APPROVAL":
         st.subheader("Interactive Safety Gate")
@@ -76,7 +128,7 @@ if output:
                 f"with args `{res.proposed_high_impact_action.arguments}`"
             )
         btn_col1, btn_col2 = st.columns(2)
-        if btn_col1.button("Approve Action"):
+        if btn_col1.button("✅ Approve Action", type="primary"):
             updated = record_human_decision(
                 output["trace_path"],
                 approved=True,
@@ -85,7 +137,7 @@ if output:
             output["trace"] = updated
             output["status"] = updated["status"]
             st.rerun()
-        if btn_col2.button("Reject Action"):
+        if btn_col2.button("❌ Reject Action", type="secondary"):
             updated = record_human_decision(
                 output["trace_path"],
                 approved=False,
@@ -95,5 +147,6 @@ if output:
             output["status"] = updated["status"]
             st.rerun()
 
-    with st.expander("Inspect Raw JSON Trace Log"):
+    st.subheader("Inspect Raw JSON Trace Log")
+    with st.expander("View Trace JSON", expanded=False):
         st.json(output["trace"])
