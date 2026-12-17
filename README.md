@@ -1,29 +1,45 @@
 # AI Incident Triage Assistant
 
-A clean, minimal Python prototype for AI-assisted incident triage with deterministic safety gates, structured outputs, and full JSON trace logging.
+**Live Interactive Demo:** [Open Streamlit App](https://share.streamlit.io) *(Supports Live Gemini API Mode by default + offline Demo Mode toggle)*
 
-## 3-Step Setup & Run
+A focused, evidence-grounded vertical slice for on-call incident triage—combining structured LLM reasoning with deterministic Python safety guardrails, explicit human-in-the-loop approval gates, and full JSON audit traces.
 
-1. **Create and activate the local virtual environment**:
+## Architecture Flow
+
+```text
+[Incoming Alert] + [Mock Telemetry: Runbooks, Service Health, Deploys, Prior Incidents]
+                                       │
+                                       ▼
+                [Gemini Structured Output (Pydantic Schema)]
+         (Classifies, Cites Exact IDs, Flags Missing Info, Plans Steps)
+                                       │
+                                       ▼
+                 [Deterministic Python Safety Gate]
+   • Auto-executes safe tools (create_jira_ticket, page_service_owner)
+   • Blocks high-impact actions (rollback, isolate, auto-resolve) pending approval
+   • Permanently prohibits auto-resolve / downgrade on security, data-loss & outages
+                                       │
+                                       ▼
+              [Human Approval UI / CLI] ──▶ [JSON Audit Trace (logs/)]
+```
+
+## 3-Step Local Setup & Run
+
+1. **Create and activate a virtual environment**:
    ```powershell
    python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
+   .\.venv\Scripts\Activate.ps1  # macOS/Linux: source .venv/bin/activate
    ```
 
 2. **Install dependencies**:
    ```powershell
    pip install -r requirements.txt
    ```
-   *(Optional)* Add `GEMINI_API_KEY=your_key` to `.env` for Live LLM Mode. Without it, Demo Mode works out-of-the-box.
+   *(Optional)* Create a `.env` file with `GEMINI_API_KEY=your_key` for Live LLM Mode. Without a key, offline Demo Mode runs out-of-the-box.
 
-3. **Run the Streamlit UI or Evaluation Suite**:
+3. **Run the UI, CLI, or Automated Evals**:
    ```powershell
-   streamlit run app.py
-   ```
-   ```powershell
-   python evals.py
-   ```
-   You can also run the CLI:
-   ```powershell
-   python main.py --incident "checkout-api 5xx spike after v2.14.0" --demo
+   streamlit run app.py   # Launch interactive web UI
+   python evals.py        # Run 8-case automated evaluation suite
+   python main.py --demo  # Run interactive CLI mode
    ```
