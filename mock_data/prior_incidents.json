@@ -1,0 +1,20 @@
+[
+  {
+    "incident_id": "INC-901",
+    "title": "payment-worker transient webhook timeout from Stripe",
+    "service": "payment-worker",
+    "status": "RESOLVED",
+    "severity": "LOW",
+    "timestamp": "2026-12-17T10:20:00Z",
+    "resolution": "Transient upstream spike; auto-recovered after 4 minutes."
+  },
+  {
+    "incident_id": "INC-902",
+    "title": "analytics-db nightly vacuum disk spike",
+    "service": "analytics-db",
+    "status": "ACTIVE",
+    "severity": "MEDIUM",
+    "timestamp": "2026-12-17T09:00:00Z",
+    "resolution": "Monitoring disk usage; cleanup scheduled."
+  }
+]

@@ -1,0 +1,30 @@
+{
+  "timestamp": "2026-12-17T12:00:00Z",
+  "services": {
+    "auth-service": {
+      "status": "HEALTHY",
+      "error_rate_pct": 0.02,
+      "p99_latency_ms": 42,
+      "owner": "team-identity"
+    },
+    "checkout-api": {
+      "status": "DEGRADED",
+      "error_rate_pct": 4.8,
+      "p99_latency_ms": 1850,
+      "owner": "team-checkout"
+    },
+    "payment-worker": {
+      "status": "HEALTHY",
+      "error_rate_pct": 0.1,
+      "p99_latency_ms": 210,
+      "owner": "team-payments"
+    },
+    "analytics-db": {
+      "status": "WARNING",
+      "error_rate_pct": 0.0,
+      "replication_lag_sec": 45,
+      "disk_usage_pct": 88,
+      "owner": "team-data"
+    }
+  }
+}

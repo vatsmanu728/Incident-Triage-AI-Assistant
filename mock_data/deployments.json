@@ -1,0 +1,29 @@
+[
+  {
+    "deploy_id": "DEP-4021",
+    "service": "checkout-api",
+    "version": "v2.14.0",
+    "timestamp": "2026-12-17T11:35:00Z",
+    "commit": "a1b2c3d",
+    "author": "alex@misfits.io",
+    "summary": "Refactor cart discount calculation and tax rounding"
+  },
+  {
+    "deploy_id": "DEP-4020",
+    "service": "auth-service",
+    "version": "v1.9.3",
+    "timestamp": "2026-12-17T08:15:00Z",
+    "commit": "f9e8d7c",
+    "author": "priya@misfits.io",
+    "summary": "Update JWT key rotation interval"
+  },
+  {
+    "deploy_id": "DEP-4019",
+    "service": "analytics-db",
+    "version": "migration-20261217",
+    "timestamp": "2026-12-17T06:00:00Z",
+    "commit": "998877a",
+    "author": "sam@misfits.io",
+    "summary": "Add composite index on events_v2 table"
+  }
+]
