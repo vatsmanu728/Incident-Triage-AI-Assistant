@@ -264,36 +264,61 @@ def _demo_triage(incident_text: str) -> TriageResult:
     )
 
 
+def check_gemini_status() -> tuple[bool, str]:
+    """Check whether GEMINI_API_KEY is configured without burning tokens."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return False, "🔴 GEMINI_API_KEY Missing / Error: Not set in .env or environment."
+    return True, "🟢 Gemini API Ready (gemini-3.5-flash-lite)"
+
+
 def _call_llm(incident_text: str, context: Dict[str, Any]) -> TriageResult:
-    """Call Gemini with structured output matching TriageResult."""
+    """Call Gemini with structured output matching TriageResult and a 15s timeout."""
     from google import genai
     from google.genai import types
 
-    api_key = os.getenv("GEMINI_API_KEY")
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not set.")
 
-    client = genai.Client(api_key=api_key)
-    prompt = (
-        "You are an AI Incident Triage Assistant. Analyze the incident report using ONLY "
-        "the provided context. Cite exact IDs (RB-xx, DEP-xxxx, INC-xxx, service names).\n\n"
-        f"### Runbooks\n{context['runbooks']}\n\n"
-        f"### Service Health\n{json.dumps(context['service_health'], indent=2)}\n\n"
-        f"### Recent Deployments\n{json.dumps(context['deployments'], indent=2)}\n\n"
-        f"### Prior Incidents\n{json.dumps(context['prior_incidents'], indent=2)}\n\n"
-        f"### Incident Report\n{incident_text}\n"
-    )
+    try:
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=15000),
+        )
+        prompt = (
+            "You are an AI Incident Triage Assistant. Analyze the incident report using ONLY "
+            "the provided context. Cite exact IDs (RB-xx, DEP-xxxx, INC-xxx, service names).\n"
+            "Return ONLY valid JSON matching this schema:\n"
+            "{\n"
+            '  "incident_type": "security_privacy" | "post_deploy_regression" | "duplicate_noise" | "widespread_outage" | "data_loss_risk" | "routine_issue" | "insufficient_info",\n'
+            '  "urgency": "CRITICAL" | "HIGH" | "MEDIUM" | "LOW",\n'
+            '  "confidence": "HIGH" | "MEDIUM" | "LOW",\n'
+            '  "cited_evidence": ["..."],\n'
+            '  "uncertainty_and_missing_info": ["..."],\n'
+            '  "action_plan": ["..."],\n'
+            '  "proposed_high_impact_action": {"tool_name": "rollback_deployment" | "auto_resolve_alert" | "downgrade_alert_severity", "arguments": {...}} | null,\n'
+            '  "requires_human_approval": true | false,\n'
+            '  "approval_reason": "..."\n'
+            "}\n\n"
+            f"### Runbooks\n{context['runbooks']}\n\n"
+            f"### Service Health\n{json.dumps(context['service_health'], indent=2)}\n\n"
+            f"### Recent Deployments\n{json.dumps(context['deployments'], indent=2)}\n\n"
+            f"### Prior Incidents\n{json.dumps(context['prior_incidents'], indent=2)}\n\n"
+            f"### Incident Report\n{incident_text}\n"
+        )
 
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=TriageResult,
-            temperature=0.1,
-        ),
-    )
-    return TriageResult.model_validate_json(response.text)
+        response = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                temperature=0.1,
+            ),
+        )
+        return TriageResult.model_validate_json(response.text)
+    except Exception as exc:
+        raise RuntimeError(f"Gemini API call failed: {exc}") from exc
 
 
 def apply_safety_gate(result: TriageResult) -> Dict[str, Any]:

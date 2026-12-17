@@ -1,6 +1,6 @@
 import streamlit as st
 from evals import EVAL_CASES
-from src.triage import load_mock_context, record_human_decision, run_triage
+from src.triage import check_gemini_status, load_mock_context, record_human_decision, run_triage
 
 st.set_page_config(page_title="AI Incident Triage Assistant", layout="wide")
 st.title("AI Incident Triage Assistant")
@@ -23,6 +23,12 @@ URGENCY_COLORS = {
 with st.sidebar:
     st.header("Mode")
     demo_mode = st.toggle("Demo Mode (No API Key Needed)", value=True)
+    if not demo_mode:
+        api_ok, api_msg = check_gemini_status()
+        if api_ok:
+            st.success(api_msg)
+        else:
+            st.error(api_msg)
 
     st.header("Service Health")
     st.caption("Read-only system telemetry snapshot used as grounding context.")
@@ -66,13 +72,25 @@ st.selectbox(
     on_change=_on_preset_change,
 )
 
+if not demo_mode:
+    api_ok, api_msg = check_gemini_status()
+    if api_ok:
+        st.info(api_msg)
+    else:
+        st.error(api_msg)
+
 if st.button("Run Triage", type="primary"):
     if not incident_input.strip():
         st.warning("Please enter an incident report or select a preset scenario.")
     else:
-        st.session_state["triage_output"] = run_triage(
-            incident_input, demo_mode=demo_mode, interactive_cli=False
-        )
+        try:
+            with st.spinner("Running triage..."):
+                st.session_state["triage_output"] = run_triage(
+                    incident_input, demo_mode=demo_mode, interactive_cli=False
+                )
+        except Exception as exc:
+            st.session_state.pop("triage_output", None)
+            st.error(f"Live LLM Mode failed: {exc}")
 
 output = st.session_state.get("triage_output")
 
