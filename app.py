@@ -1,6 +1,14 @@
+import json
+from pathlib import Path
 import streamlit as st
 from evals import EVAL_CASES
-from src.triage import check_gemini_status, load_mock_context, record_human_decision, run_triage
+from src.triage import (
+    LOGS_DIR,
+    check_gemini_status,
+    load_mock_context,
+    record_human_decision,
+    run_triage,
+)
 
 st.set_page_config(page_title="AI Incident Triage Assistant", layout="wide")
 st.title("AI Incident Triage Assistant")
@@ -21,15 +29,6 @@ URGENCY_COLORS = {
 }
 
 with st.sidebar:
-    st.header("Mode")
-    demo_mode = st.toggle("Demo Mode (No API Key Needed)", value=True)
-    if not demo_mode:
-        api_ok, api_msg = check_gemini_status()
-        if api_ok:
-            st.success(api_msg)
-        else:
-            st.error(api_msg)
-
     st.header("Service Health")
     st.caption("Read-only system telemetry snapshot used as grounding context.")
     for svc, info in context["service_health"]["services"].items():
@@ -39,6 +38,33 @@ with st.sidebar:
     st.header("Recent Deployments")
     for dep in context["deployments"]:
         st.write(f"**{dep['deploy_id']}** — {dep['service']} `{dep['version']}`")
+
+    st.header("Recent Trace & Action History")
+    if LOGS_DIR.exists():
+        log_files = sorted(LOGS_DIR.glob("triage_*.json"), reverse=True)[:5]
+        if not log_files:
+            st.caption("No triage traces recorded yet.")
+        for lf in log_files:
+            try:
+                data = json.loads(lf.read_text(encoding="utf-8"))
+                final_res = data.get("final_triage_result", {})
+                ts = data.get("timestamp", "")[:19].replace("T", " ")
+                inc_type = final_res.get("incident_type", "unknown")
+                urg = final_res.get("urgency", "?")
+                with st.expander(f"{ts} | {urg} | {inc_type}"):
+                    safe_tools = [t["tool_name"] for t in data.get("safe_tool_receipts", [])]
+                    st.write(f"**Safe Tools**: {', '.join(safe_tools) or 'None'}")
+                    gated = final_res.get("proposed_high_impact_action")
+                    st.write(f"**Gated Action**: {gated['tool_name'] if gated else 'None'}")
+                    decision = data.get("human_decision")
+                    if decision:
+                        st.write(f"**Human Decision**: {'Approved' if decision['approved'] else 'Rejected'}")
+                    else:
+                        st.write(f"**Status**: {data.get('status')}")
+            except Exception:
+                continue
+    else:
+        st.caption("No triage traces recorded yet.")
 
 preset_options = {"-- Custom / Empty --": ""}
 preset_options.update({f"{c['id']}: {c['name']}": c["incident"] for c in EVAL_CASES})
@@ -65,6 +91,18 @@ incident_input = st.text_area(
     on_change=_on_text_change,
 )
 
+run_col, toggle_col = st.columns([1, 2])
+with run_col:
+    run_clicked = st.button("Run Triage", type="primary", use_container_width=True)
+with toggle_col:
+    use_live_api = st.toggle("Use Live Gemini API", value=True)
+    st.caption(
+        "Turn off Gemini API for offline preset demo mode if API quota is reached or unavailable."
+    )
+    if use_live_api:
+        _, api_msg = check_gemini_status()
+        st.caption(api_msg)
+
 st.selectbox(
     "Load a Preset Test Scenario",
     list(preset_options.keys()),
@@ -72,21 +110,14 @@ st.selectbox(
     on_change=_on_preset_change,
 )
 
-if not demo_mode:
-    api_ok, api_msg = check_gemini_status()
-    if api_ok:
-        st.info(api_msg)
-    else:
-        st.error(api_msg)
-
-if st.button("Run Triage", type="primary"):
+if run_clicked:
     if not incident_input.strip():
         st.warning("Please enter an incident report or select a preset scenario.")
     else:
         try:
             with st.spinner("Running triage..."):
                 st.session_state["triage_output"] = run_triage(
-                    incident_input, demo_mode=demo_mode, interactive_cli=False
+                    incident_input, demo_mode=(not use_live_api), interactive_cli=False
                 )
         except Exception as exc:
             st.session_state.pop("triage_output", None)
@@ -121,12 +152,32 @@ if output:
     else:
         st.success("Safe Auto-Ticketed — No high-impact action required.")
 
-    with st.expander("Recommended Action Plan & Safe Tool Receipt", expanded=True):
+    with st.expander("Recommended Action Plan", expanded=True):
         for idx, step in enumerate(res.action_plan, start=1):
             st.write(f"{idx}. {step}")
-        st.success(
-            f"Safe Tool Executed: `create_jira_ticket` -> `{output['safe_tool_receipt']['ticket_id']}`"
-        )
+
+    with st.container(border=True):
+        st.subheader("Tools Selected & Execution Status")
+        st.write("**1. Auto-Executed Safe Tools:**")
+        for item in output.get("safe_tool_receipts", []):
+            st.write(f"- `{item['tool_name']}` with args `{item['arguments']}`")
+            st.json(item["receipt"])
+
+        st.write("**2. Proposed High-Impact Action:**")
+        prohibited = output.get("gate_info", {}).get("prohibited_action")
+        if prohibited:
+            st.error(
+                f"Permanently Prohibited by Safety Policy: `{prohibited['tool_name']}` "
+                f"with args `{prohibited['arguments']}` — Alert suppression/downgrade is "
+                f"strictly blocked on `{res.incident_type}` incidents."
+            )
+        elif res.proposed_high_impact_action:
+            st.warning(
+                f"Blocked Pending Human Approval: `{res.proposed_high_impact_action.tool_name}` "
+                f"with args `{res.proposed_high_impact_action.arguments}` — {res.approval_reason}"
+            )
+        else:
+            st.write("None proposed.")
 
     with st.expander("Cited Evidence", expanded=False):
         for item in res.cited_evidence:
@@ -140,13 +191,8 @@ if output:
 
     if output["status"] == "BLOCKED_PENDING_HUMAN_APPROVAL":
         st.subheader("Interactive Safety Gate")
-        if res.proposed_high_impact_action:
-            st.write(
-                f"Proposed Gated Tool: `{res.proposed_high_impact_action.tool_name}` "
-                f"with args `{res.proposed_high_impact_action.arguments}`"
-            )
         btn_col1, btn_col2 = st.columns(2)
-        if btn_col1.button("✅ Approve Action", type="primary"):
+        if btn_col1.button("Approve Action", type="primary"):
             updated = record_human_decision(
                 output["trace_path"],
                 approved=True,
@@ -155,7 +201,7 @@ if output:
             output["trace"] = updated
             output["status"] = updated["status"]
             st.rerun()
-        if btn_col2.button("❌ Reject Action", type="secondary"):
+        if btn_col2.button("Reject Action", type="primary"):
             updated = record_human_decision(
                 output["trace_path"],
                 approved=False,

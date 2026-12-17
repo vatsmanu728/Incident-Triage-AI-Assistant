@@ -46,6 +46,18 @@ def rollback_deployment(service: str, version: str) -> str:
     return json.dumps(payload, indent=2)
 
 
+def isolate_affected_service(service: str, reason: str) -> str:
+    """High-impact gated tool: Isolate an affected service for containment."""
+    payload = {
+        "tool": "isolate_affected_service",
+        "status": "EXECUTED",
+        "timestamp": _now_iso(),
+        "service": service,
+        "reason": reason,
+    }
+    return json.dumps(payload, indent=2)
+
+
 def auto_resolve_alert(alert_id: str) -> str:
     """High-impact gated tool: Automatically resolve an alert."""
     payload = {
@@ -71,6 +83,7 @@ def downgrade_alert_severity(alert_id: str, new_severity: str) -> str:
 
 HIGH_IMPACT_TOOLS: Dict[str, Any] = {
     "rollback_deployment": rollback_deployment,
+    "isolate_affected_service": isolate_affected_service,
     "auto_resolve_alert": auto_resolve_alert,
     "downgrade_alert_severity": downgrade_alert_severity,
 }

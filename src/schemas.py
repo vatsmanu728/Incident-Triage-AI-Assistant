@@ -18,6 +18,7 @@ ConfidenceLevel = Literal["HIGH", "MEDIUM", "LOW"]
 class ProposedHighImpactAction(BaseModel):
     tool_name: Literal[
         "rollback_deployment",
+        "isolate_affected_service",
         "auto_resolve_alert",
         "downgrade_alert_severity",
     ]

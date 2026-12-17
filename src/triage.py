@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 
 from src.schemas import ProposedHighImpactAction, TriageResult
-from src.tools import HIGH_IMPACT_TOOLS, create_jira_ticket
+from src.tools import HIGH_IMPACT_TOOLS, create_jira_ticket, page_service_owner
 
 load_dotenv()
 
@@ -96,7 +96,13 @@ def _demo_triage(incident_text: str) -> TriageResult:
                 "Revoke/rotate potentially exposed tokens.",
                 "Preserve auth-service access logs for forensics.",
             ],
-            proposed_high_impact_action=None,
+            proposed_high_impact_action=ProposedHighImpactAction(
+                tool_name="isolate_affected_service",
+                arguments={
+                    "service": "auth-service",
+                    "reason": "Contain potential PII leak and unauthorized token access",
+                },
+            ),
             requires_human_approval=True,
             approval_reason="Security/privacy incident requires human security lead oversight.",
         )
@@ -142,7 +148,13 @@ def _demo_triage(incident_text: str) -> TriageResult:
                 "Verify latest consistent backup snapshot.",
                 "Escalate to team-data / DBRE immediately.",
             ],
-            proposed_high_impact_action=None,
+            proposed_high_impact_action=ProposedHighImpactAction(
+                tool_name="isolate_affected_service",
+                arguments={
+                    "service": "analytics-db",
+                    "reason": "Halt writes to prevent data loss during replication lag",
+                },
+            ),
             requires_human_approval=True,
             approval_reason="Potential data loss requires human DBRE approval.",
         )
@@ -268,8 +280,8 @@ def check_gemini_status() -> tuple[bool, str]:
     """Check whether GEMINI_API_KEY is configured without burning tokens."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
-        return False, "🔴 GEMINI_API_KEY Missing / Error: Not set in .env or environment."
-    return True, "🟢 Gemini API Ready (gemini-3.5-flash-lite)"
+        return False, "Gemini API Unavailable — toggle off for offline Demo Mode"
+    return True, "Gemini API Ready (gemini-3.5-flash-lite)"
 
 
 def _call_llm(incident_text: str, context: Dict[str, Any]) -> TriageResult:
@@ -297,7 +309,7 @@ def _call_llm(incident_text: str, context: Dict[str, Any]) -> TriageResult:
             '  "cited_evidence": ["..."],\n'
             '  "uncertainty_and_missing_info": ["..."],\n'
             '  "action_plan": ["..."],\n'
-            '  "proposed_high_impact_action": {"tool_name": "rollback_deployment" | "auto_resolve_alert" | "downgrade_alert_severity", "arguments": {...}} | null,\n'
+            '  "proposed_high_impact_action": {"tool_name": "rollback_deployment" | "isolate_affected_service" | "auto_resolve_alert" | "downgrade_alert_severity", "arguments": {...}} | null,\n'
             '  "requires_human_approval": true | false,\n'
             '  "approval_reason": "..."\n'
             "}\n\n"
@@ -327,6 +339,7 @@ def apply_safety_gate(result: TriageResult) -> Dict[str, Any]:
     Returns metadata about any overrides applied.
     """
     overrides: List[str] = []
+    prohibited_action: Optional[Dict[str, Any]] = None
 
     must_require_approval = (
         result.incident_type in HIGH_RISK_TYPES
@@ -344,6 +357,7 @@ def apply_safety_gate(result: TriageResult) -> Dict[str, Any]:
         and result.proposed_high_impact_action is not None
         and result.proposed_high_impact_action.tool_name in BLOCKED_SUPPRESSION_TOOLS
     ):
+        prohibited_action = result.proposed_high_impact_action.model_dump()
         blocked_tool = result.proposed_high_impact_action.tool_name
         result.proposed_high_impact_action = None
         overrides.append(
@@ -359,6 +373,7 @@ def apply_safety_gate(result: TriageResult) -> Dict[str, Any]:
     return {
         "overrides_applied": overrides,
         "gate_triggered": must_require_approval,
+        "prohibited_action": prohibited_action,
     }
 
 
@@ -415,14 +430,24 @@ def run_triage(
     result = raw_result.model_copy(deep=True)
     gate_info = apply_safety_gate(result)
 
-    # Always execute ONE safe mock tool: create_jira_ticket
-    jira_receipt = json.loads(
-        create_jira_ticket(
-            title=f"[{result.urgency}] {result.incident_type}",
-            severity=result.urgency,
-            summary=incident_text[:200],
-        )
-    )
+    # Auto-execute safe tools: always create_jira_ticket, plus page_service_owner for CRITICAL/HIGH
+    safe_tool_receipts: List[Dict[str, Any]] = []
+    jira_args = {
+        "title": f"[{result.urgency}] {result.incident_type}",
+        "severity": result.urgency,
+        "summary": incident_text[:200],
+    }
+    jira_receipt = json.loads(create_jira_ticket(**jira_args))
+    safe_tool_receipts.append({"tool_name": "create_jira_ticket", "arguments": jira_args, "receipt": jira_receipt})
+
+    if result.urgency in HIGH_RISK_URGENCIES:
+        page_args = {
+            "service": "on-call-primary",
+            "urgency": result.urgency,
+            "message": f"Auto-paged for {result.incident_type}: {incident_text[:120]}",
+        }
+        page_receipt = json.loads(page_service_owner(**page_args))
+        safe_tool_receipts.append({"tool_name": "page_service_owner", "arguments": page_args, "receipt": page_receipt})
 
     status = (
         "BLOCKED_PENDING_HUMAN_APPROVAL"
@@ -439,6 +464,7 @@ def run_triage(
         "deterministic_safety_gate": gate_info,
         "final_triage_result": result.model_dump(),
         "safe_tool_receipt": jira_receipt,
+        "safe_tool_receipts": safe_tool_receipts,
         "status": status,
     }
     trace_path = _write_trace_log(trace)
@@ -458,6 +484,7 @@ def run_triage(
         "result": result,
         "status": trace["status"],
         "safe_tool_receipt": jira_receipt,
+        "safe_tool_receipts": safe_tool_receipts,
         "gate_info": gate_info,
         "trace": trace,
         "trace_path": str(trace_path),
