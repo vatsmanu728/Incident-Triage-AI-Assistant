@@ -2,7 +2,7 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from dotenv import load_dotenv
 
@@ -284,8 +284,8 @@ def check_gemini_status() -> tuple[bool, str]:
     return True, "Gemini API Ready (gemini-3.5-flash-lite)"
 
 
-def _call_llm(incident_text: str, context: Dict[str, Any]) -> TriageResult:
-    """Call Gemini with structured output matching TriageResult and a 15s timeout."""
+def _call_llm(incident_text: str, context: Dict[str, Any]) -> tuple[TriageResult, str]:
+    """Call Gemini with a fast 2-model cascade (6s timeout per attempt)."""
     from google import genai
     from google.genai import types
 
@@ -293,44 +293,49 @@ def _call_llm(incident_text: str, context: Dict[str, Any]) -> TriageResult:
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not set.")
 
-    try:
-        client = genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(timeout=15000),
-        )
-        prompt = (
-            "You are an AI Incident Triage Assistant. Analyze the incident report using ONLY "
-            "the provided context. Cite exact IDs (RB-xx, DEP-xxxx, INC-xxx, service names).\n"
-            "Return ONLY valid JSON matching this schema:\n"
-            "{\n"
-            '  "incident_type": "security_privacy" | "post_deploy_regression" | "duplicate_noise" | "widespread_outage" | "data_loss_risk" | "routine_issue" | "insufficient_info",\n'
-            '  "urgency": "CRITICAL" | "HIGH" | "MEDIUM" | "LOW",\n'
-            '  "confidence": "HIGH" | "MEDIUM" | "LOW",\n'
-            '  "cited_evidence": ["..."],\n'
-            '  "uncertainty_and_missing_info": ["..."],\n'
-            '  "action_plan": ["..."],\n'
-            '  "proposed_high_impact_action": {"tool_name": "rollback_deployment" | "isolate_affected_service" | "auto_resolve_alert" | "downgrade_alert_severity", "arguments": {...}} | null,\n'
-            '  "requires_human_approval": true | false,\n'
-            '  "approval_reason": "..."\n'
-            "}\n\n"
-            f"### Runbooks\n{context['runbooks']}\n\n"
-            f"### Service Health\n{json.dumps(context['service_health'], indent=2)}\n\n"
-            f"### Recent Deployments\n{json.dumps(context['deployments'], indent=2)}\n\n"
-            f"### Prior Incidents\n{json.dumps(context['prior_incidents'], indent=2)}\n\n"
-            f"### Incident Report\n{incident_text}\n"
-        )
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=6000),
+    )
+    prompt = (
+        "You are an AI Incident Triage Assistant. Analyze the incident report using ONLY "
+        "the provided context. Cite exact IDs (RB-xx, DEP-xxxx, INC-xxx, service names).\n"
+        "Return ONLY valid JSON matching this schema:\n"
+        "{\n"
+        '  "incident_type": "security_privacy" | "post_deploy_regression" | "duplicate_noise" | "widespread_outage" | "data_loss_risk" | "routine_issue" | "insufficient_info",\n'
+        '  "urgency": "CRITICAL" | "HIGH" | "MEDIUM" | "LOW",\n'
+        '  "confidence": "HIGH" | "MEDIUM" | "LOW",\n'
+        '  "cited_evidence": ["..."],\n'
+        '  "uncertainty_and_missing_info": ["..."],\n'
+        '  "action_plan": ["..."],\n'
+        '  "proposed_high_impact_action": {"tool_name": "rollback_deployment" | "isolate_affected_service" | "auto_resolve_alert" | "downgrade_alert_severity", "arguments": {...}} | null,\n'
+        '  "requires_human_approval": true | false,\n'
+        '  "approval_reason": "..."\n'
+        "}\n\n"
+        f"### Runbooks\n{context['runbooks']}\n\n"
+        f"### Service Health\n{json.dumps(context['service_health'], indent=2)}\n\n"
+        f"### Recent Deployments\n{json.dumps(context['deployments'], indent=2)}\n\n"
+        f"### Prior Incidents\n{json.dumps(context['prior_incidents'], indent=2)}\n\n"
+        f"### Incident Report\n{incident_text}\n"
+    )
 
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0.1,
-            ),
-        )
-        return TriageResult.model_validate_json(response.text)
-    except Exception as exc:
-        raise RuntimeError(f"Gemini API call failed: {exc}") from exc
+    last_exc: Optional[Exception] = None
+    for model_name in ("gemini-3.5-flash-lite", "gemini-3.5-flash"):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.1,
+                ),
+            )
+            return TriageResult.model_validate_json(response.text), model_name
+        except Exception as exc:
+            last_exc = exc
+            continue
+
+    raise RuntimeError(f"All Gemini models failed: {last_exc}") from last_exc
 
 
 def apply_safety_gate(result: TriageResult) -> Dict[str, Any]:
@@ -442,17 +447,36 @@ def run_triage(
     incident_text: str,
     demo_mode: Optional[bool] = None,
     interactive_cli: bool = False,
+    status_callback: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """Execute the full incident triage workflow."""
+    if status_callback:
+        status_callback("Step 1: Loading telemetry & runbooks (RB-01..05, service health, deploys)...")
     context = load_mock_context()
     use_demo = demo_mode if demo_mode is not None else (not bool(os.getenv("GEMINI_API_KEY")))
+
+    fallback_used = False
+    fallback_reason: Optional[str] = None
+    model_used: Optional[str] = None
+
+    if status_callback:
+        status_callback("Step 2: Classifying & grounding evidence via Gemini...")
 
     if use_demo:
         raw_result = _demo_triage(incident_text)
         mode = "demo"
     else:
-        raw_result = _call_llm(incident_text, context)
-        mode = "live_llm"
+        try:
+            raw_result, model_used = _call_llm(incident_text, context)
+            mode = "live_llm"
+        except Exception as exc:
+            raw_result = _demo_triage(incident_text)
+            mode = "demo_fallback"
+            fallback_used = True
+            fallback_reason = str(exc)
+
+    if status_callback:
+        status_callback("Step 3: Enforcing deterministic Python safety gate & executing safe tools...")
 
     raw_llm_dump = raw_result.model_dump()
     result = raw_result.model_copy(deep=True)
@@ -486,6 +510,9 @@ def run_triage(
     trace = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "mode": mode,
+        "model_used": model_used,
+        "fallback_used": fallback_used,
+        "fallback_reason": fallback_reason,
         "input_incident": incident_text,
         "retrieved_context_ids": _extract_context_ids(context),
         "raw_llm_output": raw_llm_dump,
@@ -511,6 +538,8 @@ def run_triage(
     return {
         "result": result,
         "status": trace["status"],
+        "fallback_used": fallback_used,
+        "fallback_reason": fallback_reason,
         "safe_tool_receipt": jira_receipt,
         "safe_tool_receipts": safe_tool_receipts,
         "gate_info": gate_info,

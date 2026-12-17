@@ -115,10 +115,14 @@ if run_clicked:
         st.warning("Please enter an incident report or select a preset scenario.")
     else:
         try:
-            with st.spinner("Running triage..."):
+            with st.status("Running AI Incident Triage...", expanded=True) as status_box:
                 st.session_state["triage_output"] = run_triage(
-                    incident_input, demo_mode=(not use_live_api), interactive_cli=False
+                    incident_input,
+                    demo_mode=(not use_live_api),
+                    interactive_cli=False,
+                    status_callback=lambda msg: status_box.write(msg),
                 )
+                status_box.update(label="Triage complete", state="complete", expanded=False)
         except Exception as exc:
             st.session_state.pop("triage_output", None)
             st.error(f"Live LLM Mode failed: {exc}")
@@ -126,6 +130,10 @@ if run_clicked:
 output = st.session_state.get("triage_output")
 
 if output:
+    if output.get("fallback_used"):
+        st.warning(
+            "Live API timed out or rate-limited — seamlessly fell back to deterministic offline triage."
+        )
     res = output["result"]
     color = URGENCY_COLORS.get(res.urgency, "blue")
 
