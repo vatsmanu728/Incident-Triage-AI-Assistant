@@ -1,4 +1,6 @@
+import concurrent.futures
 import json
+import time
 from pathlib import Path
 import streamlit as st
 from evals import EVAL_CASES
@@ -115,14 +117,49 @@ if run_clicked:
         st.warning("Please enter an incident report or select a preset scenario.")
     else:
         try:
-            with st.status("Running AI Incident Triage...", expanded=True) as status_box:
-                st.session_state["triage_output"] = run_triage(
+            progress_bar = st.progress(0)
+            status_text = st.empty()
+            status_state = {"model": "gemini-3.5-flash-lite"}
+
+            def _progress_cb(model_name: str, _stage: str) -> None:
+                status_state["model"] = model_name
+
+            start_ts = time.monotonic()
+            progress = 0.0
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(
+                    run_triage,
                     incident_input,
                     demo_mode=(not use_live_api),
                     interactive_cli=False,
-                    status_callback=lambda msg: status_box.write(msg),
+                    progress_callback=_progress_cb,
                 )
-                status_box.update(label="Triage complete", state="complete", expanded=False)
+                while not future.done():
+                    elapsed = time.monotonic() - start_ts
+                    if elapsed < 0.5:
+                        progress = min(35.0, (elapsed / 0.5) * 35.0)
+                        msg = "Running Triage (loading runbooks & telemetry)..."
+                    else:
+                        progress += (92.0 - progress) * 0.08
+                        if elapsed > 4.0:
+                            msg = "Correlating evidence & checking safety guardrails..."
+                        elif status_state["model"] == "gemini-3.5-flash":
+                            msg = "Running Triage (calling fallback model gemini-3.5-flash)..."
+                        else:
+                            msg = "Running Triage (calling gemini-3.5-flash-lite)..."
+
+                    progress_bar.progress(int(progress))
+                    status_text.caption(msg)
+                    time.sleep(0.1)
+
+                st.session_state["triage_output"] = future.result()
+
+            progress_bar.progress(100)
+            status_text.caption("Triage complete!")
+            time.sleep(0.15)
+            progress_bar.empty()
+            status_text.empty()
         except Exception as exc:
             st.session_state.pop("triage_output", None)
             st.error(f"Live LLM Mode failed: {exc}")

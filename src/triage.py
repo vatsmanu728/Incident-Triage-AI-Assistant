@@ -284,8 +284,12 @@ def check_gemini_status() -> tuple[bool, str]:
     return True, "Gemini API Ready (gemini-3.5-flash-lite)"
 
 
-def _call_llm(incident_text: str, context: Dict[str, Any]) -> tuple[TriageResult, str]:
-    """Call Gemini with a fast 2-model cascade (6s timeout per attempt)."""
+def _call_llm(
+    incident_text: str,
+    context: Dict[str, Any],
+    progress_callback: Optional[Callable[[str, str], None]] = None,
+) -> tuple[TriageResult, str]:
+    """Call Gemini with a fast 2-model cascade (15s timeout per attempt)."""
     from google import genai
     from google.genai import types
 
@@ -295,7 +299,7 @@ def _call_llm(incident_text: str, context: Dict[str, Any]) -> tuple[TriageResult
 
     client = genai.Client(
         api_key=api_key,
-        http_options=types.HttpOptions(timeout=6000),
+        http_options=types.HttpOptions(timeout=15000),
     )
     prompt = (
         "You are an AI Incident Triage Assistant. Analyze the incident report using ONLY "
@@ -322,6 +326,8 @@ def _call_llm(incident_text: str, context: Dict[str, Any]) -> tuple[TriageResult
     last_exc: Optional[Exception] = None
     for model_name in ("gemini-3.5-flash-lite", "gemini-3.5-flash"):
         try:
+            if progress_callback:
+                progress_callback(model_name, "calling")
             response = client.models.generate_content(
                 model=model_name,
                 contents=prompt,
@@ -448,6 +454,7 @@ def run_triage(
     demo_mode: Optional[bool] = None,
     interactive_cli: bool = False,
     status_callback: Optional[Callable[[str], None]] = None,
+    progress_callback: Optional[Callable[[str, str], None]] = None,
 ) -> Dict[str, Any]:
     """Execute the full incident triage workflow."""
     if status_callback:
@@ -467,7 +474,9 @@ def run_triage(
         mode = "demo"
     else:
         try:
-            raw_result, model_used = _call_llm(incident_text, context)
+            raw_result, model_used = _call_llm(
+                incident_text, context, progress_callback=progress_callback
+            )
             mode = "live_llm"
         except Exception as exc:
             raw_result = _demo_triage(incident_text)
