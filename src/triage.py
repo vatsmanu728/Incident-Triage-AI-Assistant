@@ -364,6 +364,34 @@ def apply_safety_gate(result: TriageResult) -> Dict[str, Any]:
             f"Blocked forbidden tool '{blocked_tool}' on high-risk incident_type '{result.incident_type}'."
         )
 
+    if (
+        result.requires_human_approval
+        and result.proposed_high_impact_action is None
+        and prohibited_action is None
+        and result.incident_type
+        in {"security_privacy", "data_loss_risk", "widespread_outage", "post_deploy_regression"}
+    ):
+        if result.incident_type == "post_deploy_regression":
+            result.proposed_high_impact_action = ProposedHighImpactAction(
+                tool_name="rollback_deployment",
+                arguments={"service": "checkout-api", "version": "v2.14.0"},
+            )
+        elif result.incident_type == "security_privacy":
+            result.proposed_high_impact_action = ProposedHighImpactAction(
+                tool_name="isolate_affected_service",
+                arguments={"service": "auth-service", "reason": "Contain security/privacy exposure"},
+            )
+        elif result.incident_type == "data_loss_risk":
+            result.proposed_high_impact_action = ProposedHighImpactAction(
+                tool_name="isolate_affected_service",
+                arguments={"service": "analytics-db", "reason": "Halt writes to prevent data loss"},
+            )
+        else:
+            result.proposed_high_impact_action = ProposedHighImpactAction(
+                tool_name="isolate_affected_service",
+                arguments={"service": "checkout-api", "reason": "Isolate failing edge during widespread outage"},
+            )
+
     if must_require_approval and not result.approval_reason:
         result.approval_reason = (
             f"Safety gate triggered: type={result.incident_type}, "

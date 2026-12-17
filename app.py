@@ -143,47 +143,69 @@ if output:
             st.caption("Confidence")
             st.markdown(f"### :{color}[{res.confidence}]")
 
-    if output["status"] == "BLOCKED_PENDING_HUMAN_APPROVAL":
-        st.error(f"Safety Gate Active — Human Approval Required: {res.approval_reason}")
-    elif output["status"] == "APPROVED_AND_EXECUTED":
-        st.success("Human Approved — Gated action executed and logged.")
-    elif output["status"] == "REJECTED_BY_HUMAN":
-        st.warning("Human Rejected — Gated action was not executed.")
-    else:
-        st.success("Safe Auto-Ticketed — No high-impact action required.")
-
-    with st.expander("Recommended Action Plan", expanded=True):
-        for idx, step in enumerate(res.action_plan, start=1):
-            st.write(f"{idx}. {step}")
-
     with st.container(border=True):
-        st.subheader("Tools Selected & Execution Status")
-        st.write("**1. Auto-Executed Safe Tools:**")
+        st.subheader("Action & Safety Summary")
+        safe_labels = []
         for item in output.get("safe_tool_receipts", []):
-            st.write(f"- `{item['tool_name']}` with args `{item['arguments']}`")
-            st.json(item["receipt"])
+            if item["tool_name"] == "create_jira_ticket":
+                ticket_id = item["receipt"].get("ticket_id", "JIRA")
+                safe_labels.append(f"✅ Created Jira Ticket (`{ticket_id}`)")
+            elif item["tool_name"] == "page_service_owner":
+                safe_labels.append("✅ Paged On-Call Owner")
+        st.write("**Auto-Executed (Safe):** " + ("  |  ".join(safe_labels) if safe_labels else "None"))
 
-        st.write("**2. Proposed High-Impact Action:**")
+        action_obj = res.proposed_high_impact_action
+        action_label = (
+            f"`{action_obj.tool_name}({', '.join(f'{k}={v}' for k, v in action_obj.arguments.items())})`"
+            if action_obj
+            else "Human Review"
+        )
+        if output["status"] == "BLOCKED_PENDING_HUMAN_APPROVAL":
+            st.write(f"**Withheld / Pending Approval:** ⏸️ Blocked Pending Human Approval: {action_label}")
+        elif output["status"] == "APPROVED_AND_EXECUTED":
+            st.write(f"**Human Decision:** ✅ Human Approved & Executed: {action_label}")
+        elif output["status"] == "REJECTED_BY_HUMAN":
+            st.write(f"**Human Decision:** ❌ Human Rejected: {action_label}")
+
+        if res.incident_type in {"security_privacy", "data_loss_risk", "widespread_outage"}:
+            st.warning(
+                "🚫 Policy Guardrail: `auto_resolve_alert` and `downgrade_alert_severity` are "
+                "permanently prohibited for security, data-loss, and outage incidents."
+            )
+
+    st.subheader("Recommended Action Plan")
+    for step in res.action_plan:
+        st.write(f"- {step}")
+
+    with st.expander("Tools Selected & Execution Status", expanded=False):
+        st.write("**Auto-Executed Safe Tools:**")
+        for item in output.get("safe_tool_receipts", []):
+            args_str = ", ".join(f"{k}={v}" for k, v in item["arguments"].items())
+            st.write(f"- ✅ `{item['tool_name']}({args_str})` — Executed")
+
+        st.write("**Proposed High-Impact Action:**")
         prohibited = output.get("gate_info", {}).get("prohibited_action")
         if prohibited:
-            st.error(
-                f"Permanently Prohibited by Safety Policy: `{prohibited['tool_name']}` "
-                f"with args `{prohibited['arguments']}` — Alert suppression/downgrade is "
-                f"strictly blocked on `{res.incident_type}` incidents."
+            st.write(
+                f"- 🚫 `{prohibited['tool_name']}` — Permanently prohibited on `{res.incident_type}` incidents."
             )
         elif res.proposed_high_impact_action:
-            st.warning(
-                f"Blocked Pending Human Approval: `{res.proposed_high_impact_action.tool_name}` "
-                f"with args `{res.proposed_high_impact_action.arguments}` — {res.approval_reason}"
+            args_str = ", ".join(
+                f"{k}={v}" for k, v in res.proposed_high_impact_action.arguments.items()
+            )
+            st.write(
+                f"- ⏸️ `{res.proposed_high_impact_action.tool_name}({args_str})` — Status: `{output['status']}`"
             )
         else:
-            st.write("None proposed.")
+            st.write("- None proposed.")
 
-    with st.expander("Cited Evidence", expanded=False):
+    st.subheader("Cited Evidence")
+    with st.expander("View Cited Evidence", expanded=False):
         for item in res.cited_evidence:
             st.write(f"- {item}")
 
-    with st.expander("Uncertainty & Missing Info", expanded=False):
+    st.subheader("Uncertainty & Missing Info")
+    with st.expander("View Uncertainty & Missing Info", expanded=False):
         if res.uncertainty_and_missing_info:
             st.warning("\n".join(f"- {u}" for u in res.uncertainty_and_missing_info))
         else:
